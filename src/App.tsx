@@ -157,11 +157,7 @@ export default function App() {
   }, [autoConfig.intervalMinutes, autoConfig.mode, autoConfig.viewId, autoConfig.tableId]);
 
   /** 自动同步：模式为「指定视图」时加载当前表的表名与视图列表 */
-  const [viewPicker, setViewPicker] = useState<ViewPickerData>({
-    tableId: null,
-    tableName: '',
-    views: [],
-  });
+  const [viewPicker, setViewPicker] = useState<ViewPickerData>({ views: [] });
   const loadViewOptions = useCallback(async () => {
     try {
       setViewPicker(await getViewOptions());
@@ -752,24 +748,38 @@ export default function App() {
                 </div>
                 {autoConfig.mode === 'view' && (
                   <div className="auto-sync-row">
-                    <span className="auto-sync-label">
-                      同步视图{viewPicker.tableName ? `（${viewPicker.tableName}）` : ''}
-                    </span>
+                    <span className="auto-sync-label">同步视图</span>
                     <select
                       className="interval-select"
-                      value={autoConfig.viewId ?? ''}
-                      onChange={(e) =>
-                        setAutoConfig((c) => ({
-                          ...c,
-                          viewId: e.target.value || null,
-                          tableId: viewPicker.tableId,
-                        }))
+                      value={
+                        autoConfig.tableId && autoConfig.viewId
+                          ? `${autoConfig.tableId}::${autoConfig.viewId}`
+                          : ''
                       }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          setAutoConfig((c) => ({ ...c, viewId: null, tableId: null }));
+                          return;
+                        }
+                        const [tid, vid] = val.split('::');
+                        setAutoConfig((c) => ({ ...c, tableId: tid, viewId: vid }));
+                      }}
                     >
                       <option value="">请选择视图</option>
+                      {autoConfig.tableId && autoConfig.viewId &&
+                        !viewPicker.views.some(
+                          (v) =>
+                            `${v.tableId}::${v.id}` ===
+                            `${autoConfig.tableId}::${autoConfig.viewId}`,
+                        ) && (
+                          <option value={`${autoConfig.tableId}::${autoConfig.viewId}`}>
+                            当前配置的视图（已不在列表，请重选）
+                          </option>
+                        )}
                       {viewPicker.views.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name}
+                        <option key={`${v.tableId}::${v.id}`} value={`${v.tableId}::${v.id}`}>
+                          {v.tableName} / {v.name}
                         </option>
                       ))}
                     </select>
@@ -835,7 +845,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.20</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.21</div>
       </div>
 
       {assistantMounted && (

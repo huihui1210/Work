@@ -157,28 +157,37 @@ export async function getSelectedData(): Promise<ExportData> {
 export interface ViewOption {
   id: string;
   name: string;
+  tableId: string;
+  tableName: string;
 }
 
 export interface ViewPickerData {
-  tableId: string | null;
-  tableName: string;
   views: ViewOption[];
 }
 
 /**
- * 列出当前数据表及其所有视图（供自动同步选择视图）
- * 一并返回 tableId，供后续按「表 + 视图」精确读取，避免用户切换表后找不到视图
+ * 列出当前 Base 下所有表的视图（供自动同步选择）
+ * 不依赖用户当前停留在哪张表，切换到别的表后已选视图仍然有效
  */
 export async function getViewOptions(): Promise<ViewPickerData> {
-  const selection = await bitable.base.getSelection();
-  if (!selection.tableId) return { tableId: null, tableName: '', views: [] };
-  const table = await bitable.base.getTableById(selection.tableId);
-  const [metas, tableName] = await Promise.all([table.getViewMetaList(), table.getName()]);
-  return {
-    tableId: selection.tableId,
-    tableName,
-    views: metas.map((meta) => ({ id: meta.id, name: meta.name })),
-  };
+  const tables = await bitable.base.getTableMetaList();
+  const groups = await Promise.all(
+    tables.map(async (t) => {
+      try {
+        const table = await bitable.base.getTableById(t.id);
+        const views = await table.getViewMetaList();
+        return views.map((v) => ({
+          id: v.id,
+          name: v.name,
+          tableId: t.id,
+          tableName: t.name,
+        }));
+      } catch {
+        return [] as ViewOption[];
+      }
+    }),
+  );
+  return { views: groups.flat() };
 }
 
 /**
