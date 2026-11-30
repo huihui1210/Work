@@ -180,17 +180,17 @@ export default function App() {
         return;
       }
 
-      // ===== 关键：跨域 iframe 中最安全的 hash 写入方式 =====
-      // 1. 新开窗口：直接把完整 hash URL 传给 window.open → DMS 加载时 DOMContentLoaded 立刻读到数据
-      // 2. 已有窗口：用 location.hash setter 直接设 hash
-      //    ✅ hash setter 跨域 iframe 不抛异常（MDN 明确：只改 fragment，不泄露 origin）
-      //    ✅ 不改变 pathname/search → 不会触发页面导航重载
-      //    ✅ 只触发 targetWindow 的 hashchange 事件
-      // ❌ 不要读 location.pathname（跨域偶发抛 SecurityError）
-      // ❌ 不要写 location.href（会整页导航 / 偶发重载）
-      // ❌ 不要用 location.replace（相对 URL 基址会解析成插件自己的 origin）
+      // ===== 双通道同步：hash（实时） + localStorage（兜底）=====
+      // 单靠 hashchange 会偶发丢失：DMS 标签在后台时浏览器会节流/冻结页面，
+      // 事件被延后甚至丢弃，用户必须手动刷新才看到数据。
+      // 因此这里同时写一个同源 localStorage 版本号，DMS 侧轮询兜底。
+      const stamp = Date.now();
+
+      // 通道 1：hash（带时间戳，保证每次 hash 都不同，必触发 hashchange）
+      // 1. 新开窗口：把完整 hash URL 直接传给 window.open → DMS 加载时立刻读到数据
+      // 2. 已有窗口：用 location.hash setter（跨域 iframe 不抛异常，不导航、不重载）
       if (!targetWindow) {
-        targetWindow = window.open(DMS_URL + '#dms=' + compressed, 'dms-da-main');
+        targetWindow = window.open(DMS_URL + '#dms=' + compressed + '&t=' + stamp, 'dms-da-main');
         if (!targetWindow) {
           setMessage({
             type: 'error',
@@ -200,7 +200,16 @@ export default function App() {
         }
         dmsWindowRef.current = targetWindow;
       } else {
-        targetWindow.location.hash = 'dms=' + compressed;
+        targetWindow.location.hash = 'dms=' + compressed + '&t=' + stamp;
+      }
+
+      // 通道 2：localStorage 兜底（插件与 DMS 同为 huihui1210.github.io，localStorage 共享）
+      // 即使 hashchange 因后台节流丢失，DMS 轮询到版本号变化也能补同步。
+      try {
+        localStorage.setItem('dms_sync_payload', compressed);
+        localStorage.setItem('dms_sync_ver', String(stamp));
+      } catch {
+        // 跨域或 sandbox 限制时忽略，hash 主通道仍然可用
       }
 
       markSynced();
@@ -730,7 +739,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.16</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.17</div>
       </div>
 
       {assistantMounted && (
