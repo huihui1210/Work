@@ -180,13 +180,17 @@ export default function App() {
         return;
       }
 
-      // ✅ 关键修复：第一次新开窗口时直接把带 hash 的完整 URL 作为 window.open 参数，
-      // 让 DMS 页面一加载就能从 location.hash 读到数据（DOMContentLoaded 里的 importRowsFromHash 立刻处理）。
-      // 如果先 open 空白 URL 再写 hash，DMS 还没加载完 → hashchange 监听器还没绑定 → 第一次数据丢失。
-      const hashUrl = DMS_URL + '#dms=' + compressed;
-
+      // ===== 关键：跨域 iframe 中最安全的 hash 写入方式 =====
+      // 1. 新开窗口：直接把完整 hash URL 传给 window.open → DMS 加载时 DOMContentLoaded 立刻读到数据
+      // 2. 已有窗口：用 location.hash setter 直接设 hash
+      //    ✅ hash setter 跨域 iframe 不抛异常（MDN 明确：只改 fragment，不泄露 origin）
+      //    ✅ 不改变 pathname/search → 不会触发页面导航重载
+      //    ✅ 只触发 targetWindow 的 hashchange 事件
+      // ❌ 不要读 location.pathname（跨域偶发抛 SecurityError）
+      // ❌ 不要写 location.href（会整页导航 / 偶发重载）
+      // ❌ 不要用 location.replace（相对 URL 基址会解析成插件自己的 origin）
       if (!targetWindow) {
-        targetWindow = window.open(hashUrl, 'dms-da-main');
+        targetWindow = window.open(DMS_URL + '#dms=' + compressed, 'dms-da-main');
         if (!targetWindow) {
           setMessage({
             type: 'error',
@@ -196,13 +200,7 @@ export default function App() {
         }
         dmsWindowRef.current = targetWindow;
       } else {
-        // 已有窗口：尝试保持当前 pathname，失败降级到根路径
-        try {
-          const curPath = targetWindow.location.pathname + targetWindow.location.search;
-          targetWindow.location.href = curPath + '#dms=' + compressed;
-        } catch {
-          targetWindow.location.href = hashUrl;
-        }
+        targetWindow.location.hash = 'dms=' + compressed;
       }
 
       markSynced();
@@ -216,11 +214,12 @@ export default function App() {
     }
   }, []);
 
-  /** 启动/停止自动同步定时器（首次同步由勾选动作触发，这里只负责后续定时） */
+  /** 启动/停止自动同步定时器
+   *  用 setInterval 做心跳（固定节拍，不累积延迟），running ref 防并发。
+   */
   useEffect(() => {
-    // 清理上一次
     if (autoTimerRef.current !== null) {
-      window.clearTimeout(autoTimerRef.current);
+      window.clearInterval(autoTimerRef.current);
       autoTimerRef.current = null;
     }
     if (autoCountdownRef.current !== null) {
@@ -233,29 +232,27 @@ export default function App() {
       return;
     }
 
-    let cancelled = false;
     const intervalMs = autoConfig.intervalMinutes * 60 * 1000;
+    let syncRunning = false;
+    let nextAt = Date.now() + intervalMs;
 
-    // 倒计时：目标时间固定，每秒只刷新“当前时间”
-    autoCountdownRef.current = window.setInterval(() => setAutoNow(Date.now()), 1000);
-
-    const scheduleNext = () => {
-      if (cancelled) return;
-      setAutoNow(Date.now());
-      setNextSyncAt(Date.now() + intervalMs);
-      autoTimerRef.current = window.setTimeout(async () => {
-        if (cancelled) return;
-        await runAutoSync();
-        if (!cancelled) scheduleNext();
-      }, intervalMs);
-    };
-
-    scheduleNext();
+    autoCountdownRef.current = window.setInterval(() => {
+      const now = Date.now();
+      setAutoNow(now);
+      if (!syncRunning && now >= nextAt) {
+        syncRunning = true;
+        void runAutoSync().finally(() => {
+          syncRunning = false;
+          nextAt = Date.now() + intervalMs;
+          setNextSyncAt(nextAt);
+        });
+      }
+    }, 1000);
+    setNextSyncAt(nextAt);
 
     return () => {
-      cancelled = true;
       if (autoTimerRef.current !== null) {
-        window.clearTimeout(autoTimerRef.current);
+        window.clearInterval(autoTimerRef.current);
         autoTimerRef.current = null;
       }
       if (autoCountdownRef.current !== null) {
@@ -263,9 +260,8 @@ export default function App() {
         autoCountdownRef.current = null;
       }
     };
-  }, [autoConfig, format, runAutoSync]);
-
-  /** silent=true 时为后台轮询：不切换 loading/警告状态，仅在结果变化时更新界面 */
+  }, [autoConfig.enabled, autoConfig.intervalMinutes, format, runAutoSync]);
+/** silent=true 时为后台轮询：不切换 loading/警告状态，仅在结果变化时更新界面 */
   const refresh = useCallback(async (silent = false) => {
     // 刷新进行中不丢弃请求，标记后排队补刷一次
     if (refreshingRef.current) {
@@ -734,7 +730,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.15</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.16</div>
       </div>
 
       {assistantMounted && (
