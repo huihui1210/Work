@@ -159,28 +159,43 @@ export interface ViewOption {
   name: string;
 }
 
+export interface ViewPickerData {
+  tableId: string | null;
+  tableName: string;
+  views: ViewOption[];
+}
+
 /**
- * 列出当前数据表下的所有视图（供自动同步选择视图）
+ * 列出当前数据表及其所有视图（供自动同步选择视图）
+ * 一并返回 tableId，供后续按「表 + 视图」精确读取，避免用户切换表后找不到视图
  */
-export async function getViewOptions(): Promise<ViewOption[]> {
+export async function getViewOptions(): Promise<ViewPickerData> {
   const selection = await bitable.base.getSelection();
-  if (!selection.tableId) return [];
+  if (!selection.tableId) return { tableId: null, tableName: '', views: [] };
   const table = await bitable.base.getTableById(selection.tableId);
-  const metas = await table.getViewMetaList();
-  return metas.map((meta) => ({ id: meta.id, name: meta.name }));
+  const [metas, tableName] = await Promise.all([table.getViewMetaList(), table.getName()]);
+  return {
+    tableId: selection.tableId,
+    tableName,
+    views: metas.map((meta) => ({ id: meta.id, name: meta.name })),
+  };
 }
 
 /**
  * 读取当前表中指定视图的全部可见记录（按视图排序），用于自动同步
  * 与 getSelectedData 的区别：不依赖用户手动框选，直接跟随视图的筛选/排序
  */
-export async function getViewData(viewId: string): Promise<ExportData> {
-  const selection = await bitable.base.getSelection();
-  if (!selection.tableId) {
-    throw new ExportError('NO_CONTEXT');
+export async function getViewData(viewId: string, tableId?: string | null): Promise<ExportData> {
+  let tid = tableId ?? null;
+  if (!tid) {
+    const selection = await bitable.base.getSelection();
+    if (!selection.tableId) {
+      throw new ExportError('NO_CONTEXT');
+    }
+    tid = selection.tableId;
   }
 
-  const table = await bitable.base.getTableById(selection.tableId);
+  const table = await bitable.base.getTableById(tid);
   const view = await table.getViewById(viewId);
   const gridView = view as unknown as IGridView;
 

@@ -9,7 +9,7 @@ import {
   getViewData,
   getViewOptions,
 } from './bitable-helper';
-import type { SelectionInfo } from './bitable-helper';
+import type { SelectionInfo, ViewPickerData } from './bitable-helper';
 import { buildFileBlob, buildFilename, downloadBlob, exportXlsxWithImages } from './exporter';
 import type { ExportFormat } from './exporter';
 import * as LZString from 'lz-string';
@@ -55,6 +55,8 @@ interface AutoSyncConfig {
   mode: 'selected' | 'view';
   /** mode 为 view 时选中的视图 ID */
   viewId: string | null;
+  /** mode 为 view 时视图所属的表 ID（避免切换表后找不到视图） */
+  tableId: string | null;
 }
 
 export default function App() {
@@ -103,10 +105,17 @@ export default function App() {
               : 5,
           mode: parsed.mode === 'view' ? 'view' : 'selected',
           viewId: typeof parsed.viewId === 'string' && parsed.viewId ? parsed.viewId : null,
+          tableId: typeof parsed.tableId === 'string' && parsed.tableId ? parsed.tableId : null,
         };
       }
     } catch { }
-    return { enabled: false, intervalMinutes: 5, mode: 'selected', viewId: null };
+    return {
+      enabled: false,
+      intervalMinutes: 5,
+      mode: 'selected',
+      viewId: null,
+      tableId: null,
+    };
   };
   const [autoConfig, setAutoConfig] = useState<AutoSyncConfig>(loadAutoConfig);
   const [nextSyncAt, setNextSyncAt] = useState<number | null>(null);
@@ -142,15 +151,20 @@ export default function App() {
         intervalMinutes: autoConfig.intervalMinutes,
         mode: autoConfig.mode,
         viewId: autoConfig.viewId,
+        tableId: autoConfig.tableId,
       }),
     );
-  }, [autoConfig.intervalMinutes, autoConfig.mode, autoConfig.viewId]);
+  }, [autoConfig.intervalMinutes, autoConfig.mode, autoConfig.viewId, autoConfig.tableId]);
 
-  /** 自动同步：模式为「指定视图」时加载当前表的视图列表 */
-  const [viewOptions, setViewOptions] = useState<{ id: string; name: string }[]>([]);
+  /** 自动同步：模式为「指定视图」时加载当前表的表名与视图列表 */
+  const [viewPicker, setViewPicker] = useState<ViewPickerData>({
+    tableId: null,
+    tableName: '',
+    views: [],
+  });
   const loadViewOptions = useCallback(async () => {
     try {
-      setViewOptions(await getViewOptions());
+      setViewPicker(await getViewOptions());
     } catch { }
   }, []);
   useEffect(() => {
@@ -182,7 +196,7 @@ export default function App() {
     try {
       const data =
         autoConfig.mode === 'view' && autoConfig.viewId
-          ? await getViewData(autoConfig.viewId)
+          ? await getViewData(autoConfig.viewId, autoConfig.tableId)
           : await getSelectedData();
       if (data.rows.length === 0) {
         setMessage({
@@ -248,7 +262,7 @@ export default function App() {
       const detail = error instanceof Error ? error.message : String(error ?? '');
       setMessage({ type: 'error', text: `[自动同步] 失败：${detail}` });
     }
-  }, [autoConfig.mode, autoConfig.viewId]);
+  }, [autoConfig.mode, autoConfig.viewId, autoConfig.tableId]);
 
   /** 启动/停止自动同步定时器
    *  用 setInterval 做心跳（固定节拍，不累积延迟），running ref 防并发。
@@ -721,16 +735,22 @@ export default function App() {
                 </div>
                 {autoConfig.mode === 'view' && (
                   <div className="auto-sync-row">
-                    <span className="auto-sync-label">同步视图</span>
+                    <span className="auto-sync-label">
+                      同步视图{viewPicker.tableName ? `（${viewPicker.tableName}）` : ''}
+                    </span>
                     <select
                       className="interval-select"
                       value={autoConfig.viewId ?? ''}
                       onChange={(e) =>
-                        setAutoConfig((c) => ({ ...c, viewId: e.target.value || null }))
+                        setAutoConfig((c) => ({
+                          ...c,
+                          viewId: e.target.value || null,
+                          tableId: viewPicker.tableId,
+                        }))
                       }
                     >
                       <option value="">请选择视图</option>
-                      {viewOptions.map((v) => (
+                      {viewPicker.views.map((v) => (
                         <option key={v.id} value={v.id}>
                           {v.name}
                         </option>
@@ -798,7 +818,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.18</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.19</div>
       </div>
 
       {assistantMounted && (
