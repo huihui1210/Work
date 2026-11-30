@@ -221,15 +221,13 @@ export default function App() {
         return;
       }
 
-      // ===== 双通道同步：hash（实时） + localStorage（兜底）=====
-      // 单靠 hashchange 会偶发丢失：DMS 标签在后台时浏览器会节流/冻结页面，
-      // 事件被延后甚至丢弃，用户必须手动刷新才看到数据。
-      // 因此这里同时写一个同源 localStorage 版本号，DMS 侧轮询兜底。
+      // ===== 三通道同步：任一到达即可 =====
+      // A) postMessage：跨域 iframe → window.open 打开的窗口，最可靠，不重载、不跳页
+      // B) hash：兼容首次打开（window.open 直接带 hash URL）与旧页面
+      // C) localStorage：同源兜底，供 DMS 轮询
       const stamp = Date.now();
+      const message = { type: 'DMS_SYNC_DATA', payload: compressed, ver: stamp };
 
-      // 通道 1：hash（带时间戳，保证每次 hash 都不同，必触发 hashchange）
-      // 1. 新开窗口：把完整 hash URL 直接传给 window.open → DMS 加载时立刻读到数据
-      // 2. 已有窗口：用 location.hash setter（跨域 iframe 不抛异常，不导航、不重载）
       if (!targetWindow) {
         targetWindow = window.open(DMS_URL + '#dms=' + compressed + '&t=' + stamp, 'dms-da-main');
         if (!targetWindow) {
@@ -241,17 +239,21 @@ export default function App() {
         }
         dmsWindowRef.current = targetWindow;
       } else {
-        targetWindow.location.hash = 'dms=' + compressed + '&t=' + stamp;
+        try {
+          targetWindow.location.hash = 'dms=' + compressed + '&t=' + stamp;
+        } catch { }
       }
 
-      // 通道 2：localStorage 兜底（插件与 DMS 同为 huihui1210.github.io，localStorage 共享）
-      // 即使 hashchange 因后台节流丢失，DMS 轮询到版本号变化也能补同步。
+      // 通道 A：postMessage（跨域安全，不依赖同源，也不依赖 hashchange 是否触发）
+      try {
+        targetWindow.postMessage(message, '*');
+      } catch { }
+
+      // 通道 C：localStorage 兜底（同源时 DMS 轮询可补同步）
       try {
         localStorage.setItem('dms_sync_payload', compressed);
         localStorage.setItem('dms_sync_ver', String(stamp));
-      } catch {
-        // 跨域或 sandbox 限制时忽略，hash 主通道仍然可用
-      }
+      } catch { }
 
       markSynced();
       setMessage({
@@ -311,6 +313,21 @@ export default function App() {
       }
     };
   }, [autoConfig.enabled, autoConfig.intervalMinutes, format, runAutoSync]);
+
+  /** DMS 页面变可见时会主动请求同步；这里立即推送一次，作为后台冻结后的兜底 */
+  const lastRequestSyncRef = useRef(0);
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      const d = ev.data as { type?: string } | null;
+      if (!d || d.type !== 'DMS_REQUEST_SYNC') return;
+      if (!autoConfig.enabled || format !== 'dms') return;
+      if (Date.now() - lastRequestSyncRef.current < 3000) return;
+      lastRequestSyncRef.current = Date.now();
+      void runAutoSync();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [autoConfig.enabled, format, runAutoSync]);
 /** silent=true 时为后台轮询：不切换 loading/警告状态，仅在结果变化时更新界面 */
   const refresh = useCallback(async (silent = false) => {
     // 刷新进行中不丢弃请求，标记后排队补刷一次
@@ -818,7 +835,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.19</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.20</div>
       </div>
 
       {assistantMounted && (
