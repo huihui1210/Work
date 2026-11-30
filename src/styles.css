@@ -403,6 +403,33 @@ body {
   color: #3370ff;
 }
 
+/* 自动同步 开始/停止 按钮 */
+.auto-sync-toggle {
+  height: 32px;
+  width: 100%;
+  border: none;
+  border-radius: 4px;
+  background: #3370ff;
+  color: #fff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.auto-sync-toggle:hover {
+  background: #2b5fd9;
+}
+
+.auto-sync-toggle-stop {
+  background: #f54a45;
+}
+
+.auto-sync-toggle-stop:hover {
+  background: #d93a35;
+}
+
 /* ======= 顶部页签 / 智能助手 ======= */
 .export-body {
   flex-direction: column;

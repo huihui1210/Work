@@ -130,7 +130,6 @@ export default function App() {
   });
   /** 每秒刷新的当前时间，仅用于驱动倒计时显示 */
   const [autoNow, setAutoNow] = useState(Date.now());
-  const autoTimerRef = useRef<number | null>(null);
   const autoCountdownRef = useRef<number | null>(null);
   const dmsWindowRef = useRef<Window | null>(null);
 
@@ -164,9 +163,9 @@ export default function App() {
     } catch { }
   }, []);
   useEffect(() => {
-    if (!autoConfig.enabled || autoConfig.mode !== 'view') return;
+    if (format !== 'dms' || autoConfig.mode !== 'view') return;
     void loadViewOptions();
-  }, [autoConfig.enabled, autoConfig.mode, loadViewOptions]);
+  }, [format, autoConfig.mode, loadViewOptions]);
 
   /** 格式化剩余时间（ms → "X分Y秒"） */
   const formatCountdown = (ms: number): string => {
@@ -262,14 +261,34 @@ export default function App() {
     }
   }, [autoConfig.mode, autoConfig.viewId, autoConfig.tableId]);
 
-  /** 启动/停止自动同步定时器
-   *  用 setInterval 做心跳（固定节拍，不累积延迟），running ref 防并发。
+  /** 下次自动同步的时间点（ref 版，与倒计时共用，避免闭包读到过期值） */
+  const nextSyncAtRef = useRef<number>(0);
+  /** 同步互斥锁：定时器与 DMS 请求同时触发时只执行一次 */
+  const syncRunningRef = useRef(false);
+  const intervalMs = autoConfig.intervalMinutes * 60 * 1000;
+
+  /** 统一同步入口（定时到点 / 点击开始 / DMS 请求补同步）
+   *  - timer、start：无条件执行
+   *  - request：仅在「已过预定同步时间」时补一次，避免每次切换 DMS 页签都触发同步
    */
+  const triggerAutoSync = useCallback(
+    async (source: 'timer' | 'start' | 'request') => {
+      if (syncRunningRef.current) return;
+      if (source === 'request' && Date.now() < nextSyncAtRef.current) return;
+      syncRunningRef.current = true;
+      try {
+        await runAutoSync();
+      } finally {
+        syncRunningRef.current = false;
+        nextSyncAtRef.current = Date.now() + intervalMs;
+        setNextSyncAt(nextSyncAtRef.current);
+      }
+    },
+    [runAutoSync, intervalMs],
+  );
+
+  /** 启动/停止自动同步定时器：1 秒心跳，到点才触发一次同步 */
   useEffect(() => {
-    if (autoTimerRef.current !== null) {
-      window.clearInterval(autoTimerRef.current);
-      autoTimerRef.current = null;
-    }
     if (autoCountdownRef.current !== null) {
       window.clearInterval(autoCountdownRef.current);
       autoCountdownRef.current = null;
@@ -280,50 +299,55 @@ export default function App() {
       return;
     }
 
-    const intervalMs = autoConfig.intervalMinutes * 60 * 1000;
-    let syncRunning = false;
-    let nextAt = Date.now() + intervalMs;
+    nextSyncAtRef.current = Date.now() + intervalMs;
+    setNextSyncAt(nextSyncAtRef.current);
 
     autoCountdownRef.current = window.setInterval(() => {
       const now = Date.now();
       setAutoNow(now);
-      if (!syncRunning && now >= nextAt) {
-        syncRunning = true;
-        void runAutoSync().finally(() => {
-          syncRunning = false;
-          nextAt = Date.now() + intervalMs;
-          setNextSyncAt(nextAt);
-        });
-      }
+      if (now >= nextSyncAtRef.current) void triggerAutoSync('timer');
     }, 1000);
-    setNextSyncAt(nextAt);
 
     return () => {
-      if (autoTimerRef.current !== null) {
-        window.clearInterval(autoTimerRef.current);
-        autoTimerRef.current = null;
-      }
       if (autoCountdownRef.current !== null) {
         window.clearInterval(autoCountdownRef.current);
         autoCountdownRef.current = null;
       }
     };
-  }, [autoConfig.enabled, autoConfig.intervalMinutes, format, runAutoSync]);
+  }, [autoConfig.enabled, intervalMs, format, triggerAutoSync]);
 
-  /** DMS 页面变可见时会主动请求同步；这里立即推送一次，作为后台冻结后的兜底 */
+  /** 点击「开始自动同步」：立即同步一次，然后按间隔定时同步 */
+  const startAutoSync = () => {
+    if (autoConfig.mode === 'view' && !autoConfig.viewId) {
+      setMessage({ type: 'error', text: '请先选择要同步的视图。' });
+      return;
+    }
+    setAutoConfig((c) => ({ ...c, enabled: true }));
+    void triggerAutoSync('start');
+  };
+
+  /** 点击「停止自动同步」 */
+  const stopAutoSync = () => {
+    setAutoConfig((c) => ({ ...c, enabled: false }));
+    nextSyncAtRef.current = 0;
+    setNextSyncAt(null);
+    setMessage({ type: 'info', text: '自动同步已停止。' });
+  };
+
+  /** DMS 页面变可见时会请求补同步：只在错过预定同步时间时补一次 */
   const lastRequestSyncRef = useRef(0);
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {
       const d = ev.data as { type?: string } | null;
       if (!d || d.type !== 'DMS_REQUEST_SYNC') return;
       if (!autoConfig.enabled || format !== 'dms') return;
-      if (Date.now() - lastRequestSyncRef.current < 3000) return;
+      if (Date.now() - lastRequestSyncRef.current < 5000) return;
       lastRequestSyncRef.current = Date.now();
-      void runAutoSync();
+      void triggerAutoSync('request');
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [autoConfig.enabled, format, runAutoSync]);
+  }, [autoConfig.enabled, format, triggerAutoSync]);
 /** silent=true 时为后台轮询：不切换 loading/警告状态，仅在结果变化时更新界面 */
   const refresh = useCallback(async (silent = false) => {
     // 刷新进行中不丢弃请求，标记后排队补刷一次
@@ -711,120 +735,112 @@ export default function App() {
         {format === 'dms' && (
           <>
             <div className="divider" />
-            <label className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={autoConfig.enabled}
-                onChange={(e) => {
-                  if (e.target.checked) {
-                    // ✅ 不要提前开空白窗口！直接让 runAutoSync() 自己开带 hash 的完整 URL，
-                    // 这样 DMS 一加载就能读到 hash 里的数据，不会丢失第一次同步。
-                    // （提前开空白窗口再等 getSelectedData() 异步完成 → DMS DOMContentLoaded 已经过了 → 第一次丢数据）
-                    setAutoConfig((c) => ({ ...c, enabled: true }));
-                    void runAutoSync();
-                  } else {
-                    setAutoConfig((c) => ({ ...c, enabled: false }));
-                    setMessage({ type: 'info', text: '自动同步已关闭。' });
+            <div className="auto-sync-panel">
+              <div className="auto-sync-row">
+                <span className="auto-sync-label">同步模式</span>
+                <select
+                  className="interval-select"
+                  value={autoConfig.mode}
+                  onChange={(e) =>
+                    setAutoConfig((c) => ({ ...c, mode: e.target.value as 'selected' | 'view' }))
                   }
-                }}
-              />
-              <span className="checkbox-text">自动同步</span>
-            </label>
-
-            {autoConfig.enabled && (
-              <div className="auto-sync-panel">
+                >
+                  <option value="selected">选中记录</option>
+                  <option value="view">指定视图全部</option>
+                </select>
+              </div>
+              {autoConfig.mode === 'view' && (
                 <div className="auto-sync-row">
-                  <span className="auto-sync-label">同步模式</span>
+                  <span className="auto-sync-label">同步视图</span>
                   <select
                     className="interval-select"
-                    value={autoConfig.mode}
-                    onChange={(e) =>
-                      setAutoConfig((c) => ({ ...c, mode: e.target.value as 'selected' | 'view' }))
+                    value={
+                      autoConfig.tableId && autoConfig.viewId
+                        ? `${autoConfig.tableId}::${autoConfig.viewId}`
+                        : ''
                     }
-                  >
-                    <option value="selected">选中记录</option>
-                    <option value="view">指定视图全部</option>
-                  </select>
-                </div>
-                {autoConfig.mode === 'view' && (
-                  <div className="auto-sync-row">
-                    <span className="auto-sync-label">同步视图</span>
-                    <select
-                      className="interval-select"
-                      value={
-                        autoConfig.tableId && autoConfig.viewId
-                          ? `${autoConfig.tableId}::${autoConfig.viewId}`
-                          : ''
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setAutoConfig((c) => ({ ...c, viewId: null, tableId: null }));
+                        return;
                       }
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (!val) {
-                          setAutoConfig((c) => ({ ...c, viewId: null, tableId: null }));
-                          return;
-                        }
-                        const [tid, vid] = val.split('::');
-                        setAutoConfig((c) => ({ ...c, tableId: tid, viewId: vid }));
-                      }}
-                    >
-                      <option value="">请选择视图</option>
-                      {autoConfig.tableId && autoConfig.viewId &&
-                        !viewPicker.views.some(
-                          (v) =>
-                            `${v.tableId}::${v.id}` ===
-                            `${autoConfig.tableId}::${autoConfig.viewId}`,
-                        ) && (
-                          <option value={`${autoConfig.tableId}::${autoConfig.viewId}`}>
-                            当前配置的视图（已不在列表，请重选）
-                          </option>
-                        )}
-                      {viewPicker.views.map((v) => (
-                        <option key={`${v.tableId}::${v.id}`} value={`${v.tableId}::${v.id}`}>
-                          {v.tableName} / {v.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                <div className="auto-sync-row">
-                  <span className="auto-sync-label">同步间隔</span>
-                  <select
-                    className="interval-select"
-                    value={autoConfig.intervalMinutes}
-                    onChange={(e) =>
-                      setAutoConfig((c) => ({ ...c, intervalMinutes: Number(e.target.value) }))
-                    }
+                      const [tid, vid] = val.split('::');
+                      setAutoConfig((c) => ({ ...c, tableId: tid, viewId: vid }));
+                    }}
                   >
-                    {AUTO_INTERVAL_OPTIONS.map((min) => (
-                      <option key={min} value={min}>
-                        {min} 分钟
+                    <option value="">请选择视图</option>
+                    {autoConfig.tableId && autoConfig.viewId &&
+                      !viewPicker.views.some(
+                        (v) =>
+                          `${v.tableId}::${v.id}` ===
+                          `${autoConfig.tableId}::${autoConfig.viewId}`,
+                      ) && (
+                        <option value={`${autoConfig.tableId}::${autoConfig.viewId}`}>
+                          当前配置的视图（已不在列表，请重选）
+                        </option>
+                      )}
+                    {viewPicker.views.map((v) => (
+                      <option key={`${v.tableId}::${v.id}`} value={`${v.tableId}::${v.id}`}>
+                        {v.tableName} / {v.name}
                       </option>
                     ))}
                   </select>
-                  <span className="auto-sync-last">
-                    上次同步：
-                    {lastSyncAt ? new Date(lastSyncAt).toLocaleTimeString('zh-CN') : '—'}
-                  </span>
                 </div>
-                <div className="auto-sync-status">
-                  {dmsWindowRef.current && !dmsWindowRef.current.closed ? (
-                    <>
-                      <span className="status-dot status-active" />
-                      <span className="status-text">接收窗口已就绪</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="status-dot status-warn" />
-                      <span className="status-text">接收窗口未打开</span>
-                    </>
-                  )}
-                  {nextSyncAt && (
-                    <span className="status-countdown">
-                      · 下次同步 {formatCountdown(nextSyncAt - autoNow)}
-                    </span>
-                  )}
-                </div>
+              )}
+              <div className="auto-sync-row">
+                <span className="auto-sync-label">同步间隔</span>
+                <select
+                  className="interval-select"
+                  value={autoConfig.intervalMinutes}
+                  onChange={(e) =>
+                    setAutoConfig((c) => ({ ...c, intervalMinutes: Number(e.target.value) }))
+                  }
+                >
+                  {AUTO_INTERVAL_OPTIONS.map((min) => (
+                    <option key={min} value={min}>
+                      {min} 分钟
+                    </option>
+                  ))}
+                </select>
+                <span className="auto-sync-last">
+                  上次同步：
+                  {lastSyncAt ? new Date(lastSyncAt).toLocaleTimeString('zh-CN') : '—'}
+                </span>
               </div>
-            )}
+              <div className="auto-sync-status">
+                {autoConfig.enabled ? (
+                  <>
+                    <span className="status-dot status-active" />
+                    <span className="status-text">自动同步运行中</span>
+                    {dmsWindowRef.current && !dmsWindowRef.current.closed && (
+                      <span>· 接收窗口已就绪</span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <span className="status-dot status-warn" />
+                    <span className="status-text">自动同步未启动</span>
+                  </>
+                )}
+                {nextSyncAt && (
+                  <span className="status-countdown">
+                    · 下次同步 {formatCountdown(nextSyncAt - autoNow)}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className={
+                  autoConfig.enabled
+                    ? 'auto-sync-toggle auto-sync-toggle-stop'
+                    : 'auto-sync-toggle'
+                }
+                onClick={() => (autoConfig.enabled ? stopAutoSync() : startAutoSync())}
+              >
+                {autoConfig.enabled ? '停止自动同步' : '开始自动同步'}
+              </button>
+            </div>
           </>
         )}
       </section>
@@ -845,7 +861,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.21</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.22</div>
       </div>
 
       {assistantMounted && (
