@@ -154,6 +154,92 @@ export async function getSelectedData(): Promise<ExportData> {
   return { columns: finalColumns, rows, tableName, viewName, failedRecordCount };
 }
 
+export interface ViewOption {
+  id: string;
+  name: string;
+}
+
+/**
+ * 列出当前数据表下的所有视图（供自动同步选择视图）
+ */
+export async function getViewOptions(): Promise<ViewOption[]> {
+  const selection = await bitable.base.getSelection();
+  if (!selection.tableId) return [];
+  const table = await bitable.base.getTableById(selection.tableId);
+  const metas = await table.getViewMetaList();
+  return metas.map((meta) => ({ id: meta.id, name: meta.name }));
+}
+
+/**
+ * 读取当前表中指定视图的全部可见记录（按视图排序），用于自动同步
+ * 与 getSelectedData 的区别：不依赖用户手动框选，直接跟随视图的筛选/排序
+ */
+export async function getViewData(viewId: string): Promise<ExportData> {
+  const selection = await bitable.base.getSelection();
+  if (!selection.tableId) {
+    throw new ExportError('NO_CONTEXT');
+  }
+
+  const table = await bitable.base.getTableById(selection.tableId);
+  const view = await table.getViewById(viewId);
+  const gridView = view as unknown as IGridView;
+
+  let recordIds: string[] = [];
+  if (typeof gridView.getVisibleRecordIdList === 'function') {
+    const ids = await gridView.getVisibleRecordIdList();
+    recordIds = ids.filter((id): id is string => typeof id === 'string' && id.length > 0);
+  }
+
+  const [tableName, viewName, fieldMetas, visibleFieldIds] = await Promise.all([
+    table.getName(),
+    view.getName(),
+    view.getFieldMetaList(),
+    view.getVisibleFieldIdList(),
+  ]);
+
+  const visibleSet = new Set(visibleFieldIds);
+  const columns: ExportColumn[] = fieldMetas
+    .filter((field) => visibleSet.has(field.id))
+    .map((field) => ({ id: field.id, name: field.name, type: field.type }));
+
+  const rows: IRecord[] = [];
+  let failedRecordCount = 0;
+  for (let i = 0; i < recordIds.length; i += CHUNK_SIZE) {
+    const chunkIds = recordIds.slice(i, i + CHUNK_SIZE);
+    let values: Awaited<ReturnType<typeof table.getRecordsByIds>>;
+    try {
+      values = await table.getRecordsByIds(chunkIds);
+    } catch {
+      for (const recordId of chunkIds) {
+        try {
+          const single = await table.getRecordsByIds([recordId]);
+          rows.push({ recordId, fields: single[0]?.fields ?? {} });
+        } catch {
+          failedRecordCount += 1;
+        }
+      }
+      continue;
+    }
+    values.forEach((value, index) => {
+      rows.push({ recordId: chunkIds[index], fields: value.fields });
+    });
+  }
+
+  const cleanHeader = (name: string) =>
+    name.replace(/[\s\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/g, '');
+  const hasContent = (raw: unknown) =>
+    raw !== null &&
+    raw !== undefined &&
+    raw !== '' &&
+    !(Array.isArray(raw) && raw.length === 0);
+  const finalColumns = columns.filter((col) => {
+    if (cleanHeader(col.name).length > 0) return true;
+    return rows.some((record) => hasContent(record.fields[col.id]));
+  });
+
+  return { columns: finalColumns, rows, tableName, viewName, failedRecordCount };
+}
+
 interface RawAttachment {
   name: string;
   size: number;

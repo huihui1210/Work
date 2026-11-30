@@ -6,6 +6,8 @@ import {
   getAttachmentMap,
   getSelectionInfo,
   getSelectedData,
+  getViewData,
+  getViewOptions,
 } from './bitable-helper';
 import type { SelectionInfo } from './bitable-helper';
 import { buildFileBlob, buildFilename, downloadBlob, exportXlsxWithImages } from './exporter';
@@ -49,6 +51,10 @@ const AUTO_SYNC_LAST_KEY = 'dms-auto-sync-last';
 interface AutoSyncConfig {
   enabled: boolean;
   intervalMinutes: number;
+  /** 同步模式：选中记录 / 指定视图全部 */
+  mode: 'selected' | 'view';
+  /** mode 为 view 时选中的视图 ID */
+  viewId: string | null;
 }
 
 export default function App() {
@@ -95,10 +101,12 @@ export default function App() {
               AUTO_INTERVAL_OPTIONS.includes(parsed.intervalMinutes)
               ? parsed.intervalMinutes
               : 5,
+          mode: parsed.mode === 'view' ? 'view' : 'selected',
+          viewId: typeof parsed.viewId === 'string' && parsed.viewId ? parsed.viewId : null,
         };
       }
     } catch { }
-    return { enabled: false, intervalMinutes: 5 };
+    return { enabled: false, intervalMinutes: 5, mode: 'selected', viewId: null };
   };
   const [autoConfig, setAutoConfig] = useState<AutoSyncConfig>(loadAutoConfig);
   const [nextSyncAt, setNextSyncAt] = useState<number | null>(null);
@@ -130,9 +138,25 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(
       AUTO_SYNC_STORAGE_KEY,
-      JSON.stringify({ intervalMinutes: autoConfig.intervalMinutes }),
+      JSON.stringify({
+        intervalMinutes: autoConfig.intervalMinutes,
+        mode: autoConfig.mode,
+        viewId: autoConfig.viewId,
+      }),
     );
-  }, [autoConfig.intervalMinutes]);
+  }, [autoConfig.intervalMinutes, autoConfig.mode, autoConfig.viewId]);
+
+  /** 自动同步：模式为「指定视图」时加载当前表的视图列表 */
+  const [viewOptions, setViewOptions] = useState<{ id: string; name: string }[]>([]);
+  const loadViewOptions = useCallback(async () => {
+    try {
+      setViewOptions(await getViewOptions());
+    } catch { }
+  }, []);
+  useEffect(() => {
+    if (!autoConfig.enabled || autoConfig.mode !== 'view') return;
+    void loadViewOptions();
+  }, [autoConfig.enabled, autoConfig.mode, loadViewOptions]);
 
   /** 格式化剩余时间（ms → "X分Y秒"） */
   const formatCountdown = (ms: number): string => {
@@ -156,11 +180,14 @@ export default function App() {
     let targetWindow: Window | null = existing && !existing.closed ? existing : null;
 
     try {
-      const data = await getSelectedData();
+      const data =
+        autoConfig.mode === 'view' && autoConfig.viewId
+          ? await getViewData(autoConfig.viewId)
+          : await getSelectedData();
       if (data.rows.length === 0) {
         setMessage({
           type: 'info',
-          text: `[自动同步] 当前无选中记录（${data.tableName} / ${data.viewName}），跳过本次。`,
+          text: `[自动同步] 无可同步记录（${data.tableName} / ${data.viewName}），跳过本次。`,
         });
         return;
       }
@@ -221,7 +248,7 @@ export default function App() {
       const detail = error instanceof Error ? error.message : String(error ?? '');
       setMessage({ type: 'error', text: `[自动同步] 失败：${detail}` });
     }
-  }, []);
+  }, [autoConfig.mode, autoConfig.viewId]);
 
   /** 启动/停止自动同步定时器
    *  用 setInterval 做心跳（固定节拍，不累积延迟），running ref 防并发。
@@ -680,6 +707,38 @@ export default function App() {
             {autoConfig.enabled && (
               <div className="auto-sync-panel">
                 <div className="auto-sync-row">
+                  <span className="auto-sync-label">同步模式</span>
+                  <select
+                    className="interval-select"
+                    value={autoConfig.mode}
+                    onChange={(e) =>
+                      setAutoConfig((c) => ({ ...c, mode: e.target.value as 'selected' | 'view' }))
+                    }
+                  >
+                    <option value="selected">选中记录</option>
+                    <option value="view">指定视图全部</option>
+                  </select>
+                </div>
+                {autoConfig.mode === 'view' && (
+                  <div className="auto-sync-row">
+                    <span className="auto-sync-label">同步视图</span>
+                    <select
+                      className="interval-select"
+                      value={autoConfig.viewId ?? ''}
+                      onChange={(e) =>
+                        setAutoConfig((c) => ({ ...c, viewId: e.target.value || null }))
+                      }
+                    >
+                      <option value="">请选择视图</option>
+                      {viewOptions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className="auto-sync-row">
                   <span className="auto-sync-label">同步间隔</span>
                   <select
                     className="interval-select"
@@ -739,7 +798,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.17</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.18</div>
       </div>
 
       {assistantMounted && (
