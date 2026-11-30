@@ -62,7 +62,6 @@ interface AutoSyncConfig {
 export default function App() {
   const [selection, setSelection] = useState<SelectionInfo | null>(null);
   const [checking, setChecking] = useState(true);
-  const [notInHost, setNotInHost] = useState(false);
   const [format, setFormat] = useState<AppFormat>('xlsx');
   const [withImages, setWithImages] = useState(false);
   const [withWord, setWithWord] = useState(false);
@@ -359,9 +358,8 @@ export default function App() {
     try {
       const info = await getSelectionInfo();
       setSelection((prev) => (isSameSelection(prev, info) ? prev : info));
-      if (!silent) setNotInHost(false);
-    } catch (error) {
-      if (!silent) setNotInHost(window.top === window || error instanceof ExportError);
+    } catch {
+      // 仪表盘 / 未选数据表时读不到选中信息：仅保留「未检测到数据表」提示，不再弹横幅
     } finally {
       refreshingRef.current = false;
       if (!silent) setChecking(false);
@@ -670,12 +668,6 @@ export default function App() {
         </div>
       </header>
 
-      {notInHost && (
-        <div className="banner banner-warning">
-          未在多维表格中运行。请通过「插件 → 自定义插件」加载本页面。
-        </div>
-      )}
-
       <section className="card">
         <div className="card-top">
           <span className="card-label">当前选中</span>
@@ -861,7 +853,7 @@ export default function App() {
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.22</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.23</div>
       </div>
 
       {assistantMounted && (
