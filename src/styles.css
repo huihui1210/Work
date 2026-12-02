@@ -182,6 +182,17 @@ body {
 }
 
 /* 复选框：是否同时导出附件图片 */
+.checkbox-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 12px;
+}
+
+.checkbox-group .checkbox-row {
+  margin-top: 0;
+}
+
 .checkbox-row {
   display: flex;
   align-items: center;

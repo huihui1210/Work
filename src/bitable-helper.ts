@@ -264,6 +264,46 @@ export async function getViewData(viewId: string, tableId?: string | null): Prom
   return { columns: finalColumns, rows, tableName, viewName, failedRecordCount };
 }
 
+export interface TableViewsData {
+  tableId: string;
+  tableName: string;
+  /** 每个视图一份数据（按视图在表中的顺序），无可见记录的视图已跳过 */
+  sheets: ExportData[];
+  /** 因无可见记录或读取失败被跳过的视图数 */
+  skippedEmptyViews: number;
+}
+
+/**
+ * 读取当前表的全部视图数据（整表分视图导出）：
+ * 每个视图对应一个工作表，内容跟随该视图的筛选/排序与可见列
+ */
+export async function getCurrentTableViewsData(): Promise<TableViewsData> {
+  const selection = await bitable.base.getSelection();
+  if (!selection.tableId) {
+    throw new ExportError('NO_CONTEXT');
+  }
+  const tableId = selection.tableId;
+  const table = await bitable.base.getTableById(tableId);
+  const [tableName, viewMetas] = await Promise.all([table.getName(), table.getViewMetaList()]);
+
+  const sheets: ExportData[] = [];
+  let skippedEmptyViews = 0;
+  for (const meta of viewMetas) {
+    try {
+      const data = await getViewData(meta.id, tableId);
+      if (data.rows.length === 0) {
+        skippedEmptyViews += 1;
+        continue;
+      }
+      sheets.push(data);
+    } catch {
+      // 单个视图读取失败（如非表格视图）时跳过，不影响其余视图导出
+      skippedEmptyViews += 1;
+    }
+  }
+  return { tableId, tableName, sheets, skippedEmptyViews };
+}
+
 interface RawAttachment {
   name: string;
   size: number;
@@ -290,18 +330,21 @@ function extractAttachments(value: unknown): RawAttachment[] {
 }
 
 /**
- * 收集所有附件单元格的可下载 URL（用于 Excel 内嵌图片）
+ * 收集所有附件单元格的可下载 URL（用于 Excel 内嵌图片）。
+ * urlCache 用于多视图导出时跨工作表复用同一单元格的取 URL 结果。
  */
 export async function getAttachmentMap(
   columns: ExportColumn[],
   rows: IRecord[],
+  tableId?: string,
+  urlCache?: Map<string, string[]>,
 ): Promise<AttachmentMap> {
   const attachmentColumns = columns.filter((col) => col.type === FieldType.Attachment);
   if (attachmentColumns.length === 0 || rows.length === 0) return {};
 
-  const selection = await bitable.base.getSelection();
-  if (!selection.tableId) return {};
-  const table = await bitable.base.getTableById(selection.tableId);
+  const tid = tableId ?? (await bitable.base.getSelection()).tableId;
+  if (!tid) return {};
+  const table = await bitable.base.getTableById(tid);
 
   const result: AttachmentMap = {};
   for (const col of attachmentColumns) {
@@ -309,12 +352,17 @@ export async function getAttachmentMap(
     for (const record of rows) {
       const attachments = extractAttachments(record.fields[col.id]);
       if (attachments.length === 0) continue;
+      const cacheKey = `${col.id}:${record.recordId}`;
       try {
-        const urls = await table.getCellAttachmentUrls(
-          attachments.map((item) => item.token),
-          col.id,
-          record.recordId,
-        );
+        let urls = urlCache?.get(cacheKey);
+        if (!urls) {
+          urls = await table.getCellAttachmentUrls(
+            attachments.map((item) => item.token),
+            col.id,
+            record.recordId,
+          );
+          urlCache?.set(cacheKey, urls);
+        }
         perRecord[record.recordId] = urls.map((url, index) => ({
           name: attachments[index]?.name ?? `图片${index + 1}`,
           url,

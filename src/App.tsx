@@ -4,14 +4,22 @@ import {
   ExportError,
   cellToText,
   getAttachmentMap,
+  getCurrentTableViewsData,
   getSelectionInfo,
   getSelectedData,
   getViewData,
   getViewOptions,
 } from './bitable-helper';
-import type { SelectionInfo, ViewPickerData } from './bitable-helper';
-import { buildFileBlob, buildFilename, downloadBlob, exportXlsxWithImages } from './exporter';
-import type { ExportFormat } from './exporter';
+import type { AttachmentMap, SelectionInfo, ViewPickerData } from './bitable-helper';
+import {
+  buildFileBlob,
+  buildFilename,
+  downloadBlob,
+  exportMultiSheetXlsx,
+  exportMultiSheetXlsxWithImages,
+  exportXlsxWithImages,
+} from './exporter';
+import type { ExportFormat, ExportSheet } from './exporter';
 import * as LZString from 'lz-string';
 import { buildWorkOrderPdfBlob } from './work-order-pdf';
 import { buildWorkOrderDocxBlob } from './work-order-docx';
@@ -64,6 +72,8 @@ export default function App() {
   const [checking, setChecking] = useState(true);
   const [format, setFormat] = useState<AppFormat>('xlsx');
   const [withImages, setWithImages] = useState(false);
+  /** 整表分视图导出：每个视图一个工作表，忽略当前勾选 */
+  const [wholeTable, setWholeTable] = useState(false);
   const [withWord, setWithWord] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [message, setMessage] = useState<{ type: MessageType; text: string } | null>(null);
@@ -402,6 +412,59 @@ export default function App() {
       }
     }
     try {
+      // 整表分视图导出：不依赖勾选，每个视图一个工作表
+      if (format === 'xlsx' && wholeTable) {
+        setMessage({ type: 'info', text: '正在读取整表所有视图…' });
+        const tableViews = await getCurrentTableViewsData();
+        if (tableViews.sheets.length === 0) {
+          setMessage({ type: 'info', text: '当前数据表的所有视图均无记录，未生成文件。' });
+          return;
+        }
+        const sheets: ExportSheet[] = tableViews.sheets.map((sheet) => ({
+          columns: withImages
+            ? sheet.columns
+            : sheet.columns.filter((col) => col.type !== FieldType.Attachment),
+          rows: sheet.rows,
+          sheetName: sheet.viewName,
+        }));
+
+        let blob: Blob;
+        if (withImages) {
+          // 多个视图共享同一批附件：取 URL 结果缓存复用，避免重复请求
+          const urlCache = new Map<string, string[]>();
+          const attachmentMaps: AttachmentMap[] = [];
+          for (const sheet of sheets) {
+            attachmentMaps.push(
+              await getAttachmentMap(sheet.columns, sheet.rows, tableViews.tableId, urlCache),
+            );
+          }
+          blob = await exportMultiSheetXlsxWithImages(
+            sheets,
+            attachmentMaps,
+            (done, total) =>
+              setMessage(
+                total
+                  ? { type: 'info', text: `正在下载缺陷图片（${done}/${total}）…` }
+                  : { type: 'info', text: '正在生成 Excel…' },
+              ),
+          );
+        } else {
+          blob = await exportMultiSheetXlsx(sheets);
+        }
+
+        downloadBlob(blob, buildFilename(`${tableViews.tableName}_分视图`, 'xlsx'));
+        const totalRows = sheets.reduce((sum, sheet) => sum + sheet.rows.length, 0);
+        const skippedNote =
+          tableViews.skippedEmptyViews > 0
+            ? `（跳过 ${tableViews.skippedEmptyViews} 个无记录或无法读取的视图）`
+            : '';
+        setMessage({
+          type: 'success',
+          text: `已导出 ${sheets.length} 个视图工作表，共 ${totalRows} 条记录${withImages ? '，图片已内嵌' : '，未含附件列'}。${skippedNote}`,
+        });
+        return;
+      }
+
       const data = await getSelectedData();
       const skipNote =
         data.failedRecordCount > 0
@@ -703,14 +766,24 @@ export default function App() {
           ))}
         </div>
         {format === 'xlsx' && (
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={withImages}
-              onChange={(e) => setWithImages(e.target.checked)}
-            />
-            <span className="checkbox-text">导出图片</span>
-          </label>
+          <div className="checkbox-group">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={withImages}
+                onChange={(e) => setWithImages(e.target.checked)}
+              />
+              <span className="checkbox-text">导出图片</span>
+            </label>
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={wholeTable}
+                onChange={(e) => setWholeTable(e.target.checked)}
+              />
+              <span className="checkbox-text">整表分视图</span>
+            </label>
+          </div>
         )}
         {format === 'pdf' && (
           <label className="checkbox-row">
@@ -847,13 +920,15 @@ export default function App() {
                 ? withWord
                   ? '导出工单 Word'
                   : '导出工单 PDF'
-                : '导出'}
+                : wholeTable
+                  ? '导出整表（分视图）'
+                  : '导出'}
         </button>
       )}
 
       {renderMessage()}
 
-      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.23</div>
+      <div style={{ fontSize: '11px', color: '#bbb', marginTop: '4px' }}>v2.1.24</div>
       </div>
 
       {assistantMounted && (
